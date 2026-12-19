@@ -138,7 +138,7 @@ def chat(monkeypatch, plans, *, config=None, extra=None, **call):
         try:
             provider = source.ProviderOpenAIResponses(settings, {})
             answer = await provider.text_chat(
-                prompt="今天天气", request_max_retries=1, **call
+                prompt="今天天气", request_max_retries=5, **call
             )
             assert json.dumps(provider.provider_config["custom_extra_body"]) == before
             return answer
@@ -199,6 +199,13 @@ def test_calls_of_plugins_do_not_search_and_never_lack_a_system_prompt(monkeypat
 def test_passing_failure_is_tried_again(monkeypatch, failure):
     answer, seen = chat(monkeypatch, [failure, "ok"], **REPLY)
     assert len(seen) == 2 and main.strip_records(answer.completion_text) == "晴。"
+
+
+def test_rate_limited_account_is_left_at_once(monkeypatch):
+    # The cache key ties a request to one upstream account of a relay.
+    answer, seen = chat(monkeypatch, [429, "ok"], **REPLY)
+    assert main.strip_records(answer.completion_text) == "晴。"
+    assert ["prompt_cache_key" in request for request in seen] == [True, False]
 
 
 def test_wrong_key_is_not_tried_again(monkeypatch):

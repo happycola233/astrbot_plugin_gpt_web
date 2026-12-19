@@ -75,13 +75,19 @@ class ToolsWithNative:
         return [*own, *({"function": tool} for tool in self._native)]
 
 
-def is_passing(error: Exception) -> bool:
-    """Whether the same request is worth another try."""
+def is_passing(error: Exception, single: bool) -> bool:
+    """Whether the same request is worth another try.
+
+    Args:
+        error: What went wrong.
+        single: Whether AstrBot was told not to repeat the request itself.
+    """
     if is_connection_error(error):
         # AstrBot repeats a request that cannot start, not one that breaks off.
         return True
-    if getattr(error, "status_code", 400) != 400:
-        return False
+    status = getattr(error, "status_code", 400)
+    if status != 400:
+        return single and (status in (408, 409, 429) or status >= 500)
     return bool(PASSING_ERRORS.search(str(error)))
 
 
@@ -196,9 +202,15 @@ class GptWeb(Star):
         return "gpt" in str(payloads.get("model") or provider.get_model()).lower()
 
     def _dress(
-        self, provider: Any, payloads: dict, tools: Any
+        self, provider: Any, payloads: dict, tools: Any, pinned: bool
     ) -> tuple[Any, dict, Any]:
         """Complete one request.
+
+        Args:
+            provider: The provider.
+            payloads: The request.
+            tools: AstrBot's function tools.
+            pinned: Whether the request may name the cache it wants.
 
         Returns:
             The provider to send it with, the payload and the tools. Nothing
@@ -220,7 +232,7 @@ class GptWeb(Star):
             native.append({"type": "web_search"})
         if not (payloads.get("instructions") or extra.get("instructions")):
             payloads["instructions"] = FALLBACK_PROMPT
-        if "prompt_cache_key" not in payloads and "prompt_cache_key" not in extra:
+        if pinned and "prompt_cache_key" not in {**payloads, **extra}:
             # Requests with the same beginning go to the same cache.
             start = str(payloads.get("instructions") or extra.get("instructions"))
             digest = hashlib.sha256(start.encode()).hexdigest()
@@ -257,10 +269,19 @@ class GptWeb(Star):
         """
         for attempt in range(1, ATTEMPTS + 1):
             started = False
-            sender, request, all_tools = self._dress(provider, payloads, tools)
+            sender, request, all_tools = self._dress(
+                provider, payloads, tools, pinned=attempt == 1
+            )
+            # A relay sends requests with one cache key to one upstream account.
+            # While that is out of quota, only a request without the key gets
+            # through, so AstrBot must not spend its own retries on this one.
+            single = (
+                "prompt_cache_key" in request and "prompt_cache_key" not in payloads
+            )
+            limits = {"request_max_retries": 1} if single else {}
             try:
                 async with aclosing(
-                    original(sender, request, all_tools, **options)
+                    original(sender, request, all_tools, **{**options, **limits})
                 ) as answers:
                     async for answer in answers:
                         started = True
@@ -270,7 +291,7 @@ class GptWeb(Star):
                 if (
                     attempt == ATTEMPTS
                     or (started and not restart)
-                    or not is_passing(error)
+                    or not is_passing(error, single)
                 ):
                     raise
                 logger.warning(f"[GPT 联网] 第 {attempt} 次请求失败，再试一次：{error}")
