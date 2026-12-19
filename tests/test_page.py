@@ -1,0 +1,120 @@
+"""Which addresses are opened, and what is read from a page."""
+
+import asyncio
+
+import pytest
+
+pytest.importorskip("aiohttp")
+
+from aiohttp import web  # noqa: E402
+from astrbot_plugin_gpt_web import page as pages  # noqa: E402
+from astrbot_plugin_gpt_web.page import Page, PageError, PageReader, Raw  # noqa: E402
+
+
+def read(url, **options):
+    return asyncio.run(PageReader().read(url, **{"render": False, **options}))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1/",
+        "http://localhost/",
+        "http://127.1/",
+        "http://2130706433/",
+        "http://[::1]/",
+        "http://[::ffff:192.168.1.1]/",
+        "http://172.20.0.1/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://0.0.0.0/",
+        "http://example.com:6185/",
+        "file:///etc/passwd",
+    ],
+)
+@pytest.mark.parametrize("proxy", ["", "http://127.0.0.1:9"])
+def test_private_addresses_are_refused(url, proxy):
+    with pytest.raises(PageError):
+        read(url, proxy=proxy)
+
+
+async def serve(routes, work):
+    app = web.Application()
+    for path, answer in routes.items():
+        app.router.add_get(path, answer)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        return await work(f"http://127.0.0.1:{port}", port)
+    finally:
+        await runner.cleanup()
+
+
+def test_redirect_into_the_private_network_is_refused(monkeypatch):
+    real = pages.is_public
+    hits = []
+
+    async def away(request):
+        raise web.HTTPFound("http://127.0.0.2/secret")
+
+    async def work(base, port):
+        monkeypatch.setattr(pages, "PORTS", {80, port})
+        monkeypatch.setattr(pages, "is_public", lambda a: a == "127.0.0.1" or real(a))
+        with pytest.raises(PageError, match="内网"):
+            await PageReader().read(f"{base}/go", render=False)
+
+    asyncio.run(serve({"/go": away}, work))
+    assert not hits
+
+
+def test_name_that_turns_private_is_refused_when_connecting(monkeypatch):
+    """The address is checked again by the connection itself."""
+
+    async def passes(url, *, must_resolve):
+        return None
+
+    monkeypatch.setattr(pages, "check_host", passes)
+    with pytest.raises(PageError, match="连不上"):
+        read("http://localhost/")
+
+
+def test_article_is_read_without_the_frame():
+    body = (
+        "<html><head><title>首页 - 站</title><meta property='og:title' content='标题'>"
+        "</head><body><nav>菜单</nav><main><h1>标题</h1><p>"
+        + "正文。"
+        * 100
+        + "<a href='/b'>下一篇</a></p></main><footer>备案</footer><script>1</script>"
+        "</body></html>"
+    ).encode("gb18030")
+    page = pages.to_page(Raw("https://a.com/x/", 200, "text/html", "gb18030", body))
+    assert page.title == "标题" and not page.thin
+    assert "[下一篇](https://a.com/b)" in page.text
+    assert "菜单" not in page.text and "备案" not in page.text
+
+
+def test_empty_shell_goes_to_the_renderer(monkeypatch):
+    shell = b"<html><body><div id=app></div><script src=a.js></script></body></html>"
+
+    async def opened(self, url, proxy):
+        return Raw(url, 200, "text/html", None, shell)
+
+    async def rendered(self, url, proxy):
+        return Page(url, "店", "真正的内容")
+
+    monkeypatch.setattr(pages, "check_host", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(PageReader, "_open", opened)
+    monkeypatch.setattr(PageReader, "_render", rendered)
+    assert read("https://a.com", render=True).text == "真正的内容"
+    with pytest.raises(PageError, match="没有文字"):
+        read("https://a.com", render=False)
+
+
+def test_long_page_can_be_read_to_the_end():
+    page = Page("https://a.com", "长文", "".join(str(i % 10) for i in range(2500)))
+    first = pages.excerpt(page, 1, 1000)
+    assert "start 填 1001" in first and "全文 2500 字" in first
+    last = pages.excerpt(page, 2001, 1000)
+    assert page.text[2000:] in last and "结束" in last

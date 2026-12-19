@@ -1,0 +1,26 @@
+{
+  "web_search": {
+    "type": "bool",
+    "description": "回复时开联网搜索",
+    "default": true,
+    "hint": "用 GPT 自带的联网搜索，搜索费由模型提供商收。只在正式回复时开；看图、判断这类插件自己发起的调用不开，省钱也更快。"
+  },
+  "proxy": {
+    "type": "string",
+    "description": "读网页用的代理",
+    "default": "",
+    "hint": "例如 http://127.0.0.1:7890，有密码就写成 http://用户名:密码@地址:端口。填了以后还是先直接打开，3 秒内没打开再走代理。留空就只直接打开。"
+  },
+  "render": {
+    "type": "bool",
+    "description": "打不开时交给 Jina 再试一次",
+    "default": true,
+    "hint": "有些网页的内容要靠 JS 加载，直接打开是空的。打开后，这类网页和拒绝访问的网页会交给 r.jina.ai（第三方服务，免费）渲染，它会看到网址。"
+  },
+  "max_chars": {
+    "type": "int",
+    "description": "读网页一次最多给模型多少字",
+    "default": 8000,
+    "hint": "网页更长时，模型可以接着往后看。调大更费 token。"
+  }
+}
