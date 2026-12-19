@@ -56,23 +56,13 @@ ANSWER = [
 ]
 
 
-def chat(monkeypatch, plans, *, config=None, extra=None, **call):
-    """One call through the wrapped provider; returns the answer and the requests.
-
-    Each plan is what the server does with one request: an HTTP status to fail
-    with, ``"cut"`` to break off in the middle, or ``"ok"``.
-    """
+def chat(monkeypatch, *, config=None, extra=None, **call):
+    """One call through the wrapped provider: the answer and the requests."""
     seen = []
 
     async def respond(request):
         body = await request.json()
         seen.append(body)
-        plan = plans[min(len(seen), len(plans)) - 1]
-        if isinstance(plan, int):
-            text = "Upstream request failed" if plan == 400 else "bad key"
-            return web.json_response({"error": {"message": text}}, status=plan)
-        answer = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
-        await answer.prepare(request)
         done = {
             "id": "r1",
             "object": "response",
@@ -91,6 +81,10 @@ def chat(monkeypatch, plans, *, config=None, extra=None, **call):
                 "output_tokens_details": {"reasoning_tokens": 0},
             },
         }
+        if not body.get("stream"):
+            return web.json_response(done)
+        answer = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await answer.prepare(request)
         events = [
             {
                 "type": "response.output_text.delta",
@@ -100,22 +94,14 @@ def chat(monkeypatch, plans, *, config=None, extra=None, **call):
                 "delta": "我查一下",
                 "logprobs": [],
                 "sequence_number": 1,
-            }
+            },
+            {"type": "response.completed", "response": done, "sequence_number": 2},
         ]
-        if plan == "ok":
-            events.append(
-                {"type": "response.completed", "response": done, "sequence_number": 2}
-            )
         for event in events:
             await answer.write(
                 f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
             )
-        if plan == "cut":
-            request.transport.close()
         return answer
-
-    async def no_wait(seconds):
-        return None
 
     async def run():
         app = web.Application()
@@ -138,15 +124,13 @@ def chat(monkeypatch, plans, *, config=None, extra=None, **call):
         try:
             provider = source.ProviderOpenAIResponses(settings, {})
             answer = await provider.text_chat(
-                prompt="今天天气", request_max_retries=5, **call
+                prompt="今天天气", **call
             )
             assert json.dumps(provider.provider_config["custom_extra_body"]) == before
             return answer
         finally:
             await plugin.terminate()
             await runner.cleanup()
-
-    monkeypatch.setattr(main.asyncio, "sleep", no_wait)
 
     async def unrecorded(*args, **kwargs):
         return None
@@ -166,7 +150,7 @@ REPLY = {"abort_signal": None, "func_tool": TOOLS, "system_prompt": "你是群�
 
 
 def test_reply_searches_and_keeps_the_other_tools(monkeypatch):
-    answer, seen = chat(monkeypatch, ["ok"], **REPLY)
+    answer, seen = chat(monkeypatch, **REPLY)
     assert [tool.get("name") or tool["type"] for tool in seen[0]["tools"]] == [
         "roll",
         "web_search",
@@ -182,33 +166,23 @@ def test_reply_searches_and_keeps_the_other_tools(monkeypatch):
 
 def test_tools_from_the_custom_body_join_the_others(monkeypatch):
     extra = {"tools": [{"type": "web_search", "search_context_size": "low"}]}
-    _, seen = chat(monkeypatch, ["ok"], extra=extra, **REPLY)
+    _, seen = chat(monkeypatch, extra=extra, **REPLY)
     assert seen[0]["tools"][0]["name"] == "roll"
     assert seen[0]["tools"][1:] == extra["tools"]
 
 
-def test_calls_of_plugins_do_not_search_and_never_lack_a_system_prompt(monkeypatch):
-    answer, first = chat(monkeypatch, ["ok"])
-    assert "tools" not in first[0] and first[0]["instructions"]
-    assert answer.completion_text == "晴。"
-    _, second = chat(monkeypatch, ["ok"])
-    assert first[0]["prompt_cache_key"] == second[0]["prompt_cache_key"]
+def test_calls_of_plugins_do_not_search(monkeypatch):
+    answer, seen = chat(monkeypatch)
+    assert "tools" not in seen[0] and answer.completion_text == "晴。"
 
 
-@pytest.mark.parametrize("failure", [400, "cut"])
-def test_passing_failure_is_tried_again(monkeypatch, failure):
-    answer, seen = chat(monkeypatch, [failure, "ok"], **REPLY)
-    assert len(seen) == 2 and main.strip_records(answer.completion_text) == "晴。"
-
-
-@pytest.mark.parametrize("extra", [None, {"prompt_cache_key": "mine"}])
-def test_rate_limited_account_is_left_at_once(monkeypatch, extra):
-    # The cache key ties a request to one upstream account of a relay.
-    answer, seen = chat(monkeypatch, [429, "ok"], extra=extra, **REPLY)
-    assert main.strip_records(answer.completion_text) == "晴。"
-    assert ["prompt_cache_key" in request for request in seen] == [True, False]
-
-
-def test_wrong_key_is_not_tried_again(monkeypatch):
-    error, seen = chat(monkeypatch, [401], **REPLY)
-    assert isinstance(error, Exception) and len(seen) == 1
+def test_one_system_prompt_goes_to_one_cache(monkeypatch):
+    keys = [
+        chat(monkeypatch, system_prompt=text)[1][0]["prompt_cache_key"]
+        for text in ("你是云朵", "你是云朵", "你是星屿")
+    ]
+    assert keys[0] == keys[1] != keys[2]
+    _, seen = chat(
+        monkeypatch, extra={"prompt_cache_key": "mine"}, system_prompt="你是云朵"
+    )
+    assert seen[0]["prompt_cache_key"] == "mine"

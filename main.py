@@ -1,28 +1,23 @@
 """Make GPT's own web search work well in AstrBot's chats.
 
-AstrBot's OpenAI Responses provider needs help in four places:
+AstrBot's OpenAI Responses provider needs help in three places:
 
 - tools in the custom request body replace AstrBot's function tools instead of
   joining them, so the model loses them all once the web search is on;
 - remarks from the ``commentary`` channel ("let me check") and the citations
   the search forces on the model are glued into the reply;
-- the searches leave no trace in the chat history;
-- relays answer some requests with a passing 400, which AstrBot does not retry,
-  and put their own system prompt in place of an empty one.
+- the searches leave no trace in the chat history.
 
-The plugin wraps four methods of the provider class. If AstrBot's internals
+The plugin wraps five methods of the provider class. If AstrBot's internals
 change and they cannot be wrapped, it logs a warning and only keeps its tool
 for reading pages.
 """
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import hashlib
-import re
 import sys
-from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Any
 
@@ -31,7 +26,6 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import Plain
 from astrbot.api.provider import LLMResponse
 from astrbot.api.star import Context, Star
-from astrbot.core.utils.network_utils import is_connection_error
 
 from .answer import (
     RECORD_TAG,
@@ -47,15 +41,8 @@ from .page import PageError, PageReader, excerpt
 
 # In a payload: this call comes from AstrBot's tool loop, so it is a reply.
 REPLY_MARK = "_gpt_web_reply"
-# An empty system prompt would be filled by the relay with its own.
-FALLBACK_PROMPT = "You are a helpful assistant."
 # Stands in for the system prompt, which goes into a message of its own.
 POINTER_PROMPT = "Follow the system message."
-ATTEMPTS = 3
-# Errors of the relay's upstream that a second try usually gets past.
-PASSING_ERRORS = re.compile(
-    r"upstream|server_error|overloaded|rate_limit|without a terminal event", re.I
-)
 _RECORD_EXTRA = "gpt_web_record"
 _WRAPPER_FLAG = "__gpt_web__"
 
@@ -75,22 +62,6 @@ class ToolsWithNative:
         """The tools in the format the provider expects."""
         own = self._tools.openai_schema() if self._tools else []
         return [*own, *({"function": tool} for tool in self._native)]
-
-
-def is_passing(error: Exception, single: bool) -> bool:
-    """Whether the same request is worth another try.
-
-    Args:
-        error: What went wrong.
-        single: Whether AstrBot was told not to repeat the request itself.
-    """
-    if is_connection_error(error):
-        # AstrBot repeats a request that cannot start, not one that breaks off.
-        return True
-    status = getattr(error, "status_code", 400)
-    if status != 400:
-        return single and (status in (408, 409, 429) or status >= 500)
-    return bool(PASSING_ERRORS.search(str(error)))
 
 
 class GptWeb(Star):
@@ -122,7 +93,12 @@ class GptWeb(Star):
                 ProviderOpenAIResponses as Provider,
             )
 
-            for name in ("_prepare_chat_payload", "_query_stream", "_parse_response"):
+            for name in (
+                "_prepare_chat_payload",
+                "_query",
+                "_query_stream",
+                "_parse_response",
+            ):
                 if not callable(getattr(Provider, name, None)):
                     raise AttributeError(name)
         except Exception as error:
@@ -144,34 +120,17 @@ class GptWeb(Star):
 
         def make_stream(original: Any) -> Any:
             async def _query_stream(provider, payloads, tools, **kwargs):
-                async with aclosing(
-                    plugin._stream(original, provider, payloads, tools, kwargs, False)
-                ) as answers:
+                request = plugin._dress(provider, payloads, tools)
+                async with aclosing(original(*request, **kwargs)) as answers:
                     async for answer in answers:
                         yield answer
 
-            stream_original.append(original)
             return _query_stream
 
         def make_query(original: Any) -> Any:
             async def _query(provider, payloads, tools, **kwargs):
-                if not plugin._is_gpt(provider, payloads):
-                    payloads = dict(payloads)
-                    payloads.pop(REPLY_MARK, None)
-                    return await original(provider, payloads, tools, **kwargs)
-                # Streamed requests survive where plain ones get a passing 400.
-                final = None
-                async with aclosing(
-                    plugin._stream(
-                        stream_original[0], provider, payloads, tools, kwargs, True
-                    )
-                ) as answers:
-                    async for answer in answers:
-                        if not answer.is_chunk:
-                            final = answer
-                if final is None:
-                    raise RuntimeError("The stream ended without an answer")
-                return final
+                request = plugin._dress(provider, payloads, tools)
+                return await original(*request, **kwargs)
 
             return _query
 
@@ -183,7 +142,6 @@ class GptWeb(Star):
 
             return _parse_response
 
-        stream_original: list[Any] = []
         self._wrap(Provider, "_prepare_chat_payload", make_prepare)
         self._wrap(Provider, "_query_stream", make_stream)
         self._wrap(Provider, "_query", make_query)
@@ -204,7 +162,7 @@ class GptWeb(Star):
         return "gpt" in str(payloads.get("model") or provider.get_model()).lower()
 
     def _dress(
-        self, provider: Any, payloads: dict, tools: Any, pinned: bool
+        self, provider: Any, payloads: dict, tools: Any
     ) -> tuple[Any, dict, Any]:
         """Complete one request.
 
@@ -212,7 +170,6 @@ class GptWeb(Star):
             provider: The provider.
             payloads: The request.
             tools: AstrBot's function tools.
-            pinned: Whether the request may name the cache it wants.
 
         Returns:
             The provider to send it with, the payload and the tools. Nothing
@@ -232,76 +189,23 @@ class GptWeb(Star):
             and not any(str(t.get("type")).startswith("web_search") for t in native)
         ):
             native.append({"type": "web_search"})
-        system = payloads.get("instructions")
-        payloads["instructions"] = POINTER_PROMPT if system else FALLBACK_PROMPT
-        if system:
-            # Some accounts behind a relay put their own system prompt over the
-            # instructions. A system message still has the last word.
+        if system := payloads.get("instructions"):
+            payloads["instructions"] = POINTER_PROMPT
             message = {"role": "system", "content": system}
             payloads["input"] = [message, *payloads["input"]]
-        if pinned and "prompt_cache_key" not in {**payloads, **extra}:
-            # Requests with the same beginning go to the same cache.
-            start = str(system or extra.get("instructions") or FALLBACK_PROMPT)
-            digest = hashlib.sha256(start.encode()).hexdigest()
-            payloads["prompt_cache_key"] = f"astrbot-{digest[:24]}"
-        # The tools are in the tool list now; here they would replace it.
-        dropped = {"tools"} if pinned else {"tools", "prompt_cache_key"}
-        if dropped & extra.keys():
+            if "prompt_cache_key" not in {**payloads, **extra}:
+                # Requests with the same beginning go to the same cache.
+                digest = hashlib.sha256(system.encode()).hexdigest()
+                payloads["prompt_cache_key"] = f"astrbot-{digest[:24]}"
+        if "tools" in extra:
+            # They are in the tool list now; here they would replace it.
             provider = copy.copy(provider)
-            rest = {key: extra[key] for key in extra.keys() - dropped}
+            rest = {key: value for key, value in extra.items() if key != "tools"}
             provider.provider_config = {
                 **provider.provider_config,
                 "custom_extra_body": rest,
             }
         return provider, payloads, ToolsWithNative(tools, native) if native else tools
-
-    async def _stream(
-        self,
-        original: Any,
-        provider: Any,
-        payloads: dict,
-        tools: Any,
-        options: dict,
-        restart: bool,
-    ) -> AsyncGenerator[LLMResponse, None]:
-        """Send a request, again when it fails in passing.
-
-        Args:
-            original: AstrBot's own method.
-            provider: The provider.
-            payloads: The request.
-            tools: AstrBot's function tools.
-            options: Further arguments of the method.
-            restart: Whether a broken answer may start over, because nobody has
-                seen the first part.
-        """
-        for attempt in range(1, ATTEMPTS + 1):
-            started = False
-            sender, request, all_tools = self._dress(
-                provider, payloads, tools, pinned=attempt == 1
-            )
-            # A relay sends requests with one cache key to one upstream account.
-            # While that is out of quota, only a request without the key gets
-            # through, so AstrBot must not spend its own retries on this one.
-            single = attempt == 1 and self._is_gpt(provider, payloads)
-            limits = {"request_max_retries": 1} if single else {}
-            try:
-                async with aclosing(
-                    original(sender, request, all_tools, **{**options, **limits})
-                ) as answers:
-                    async for answer in answers:
-                        started = True
-                        yield answer
-                return
-            except Exception as error:
-                if (
-                    attempt == ATTEMPTS
-                    or (started and not restart)
-                    or not is_passing(error, single)
-                ):
-                    raise
-                logger.warning(f"[GPT 联网] 第 {attempt} 次请求失败，再试一次：{error}")
-            await asyncio.sleep(2 * attempt)
 
     def _clean(self, answer: LLMResponse, response: Any) -> None:
         """Leave only the answer in the text of a reply."""
