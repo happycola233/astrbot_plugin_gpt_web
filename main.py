@@ -43,6 +43,8 @@ from .page import PageError, PageReader, excerpt
 REPLY_MARK = "_gpt_web_reply"
 # Stands in for the system prompt, which goes into a message of its own.
 POINTER_PROMPT = "Follow the system message."
+# For calls that come without one: an empty field may get filled on the way.
+FALLBACK_PROMPT = "You are a helpful assistant."
 _RECORD_EXTRA = "gpt_web_record"
 _WRAPPER_FLAG = "__gpt_web__"
 
@@ -189,8 +191,9 @@ class GptWeb(Star):
             and not any(str(t.get("type")).startswith("web_search") for t in native)
         ):
             native.append({"type": "web_search"})
-        if system := payloads.get("instructions"):
-            payloads["instructions"] = POINTER_PROMPT
+        system = payloads.get("instructions")
+        payloads["instructions"] = POINTER_PROMPT if system else FALLBACK_PROMPT
+        if system:
             message = {"role": "system", "content": system}
             payloads["input"] = [message, *payloads["input"]]
             if "prompt_cache_key" not in {**payloads, **extra}:

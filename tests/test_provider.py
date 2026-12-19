@@ -174,6 +174,7 @@ def test_tools_from_the_custom_body_join_the_others(monkeypatch):
 def test_calls_of_plugins_do_not_search(monkeypatch):
     answer, seen = chat(monkeypatch)
     assert "tools" not in seen[0] and answer.completion_text == "晴。"
+    assert seen[0]["instructions"]
 
 
 def test_one_system_prompt_goes_to_one_cache(monkeypatch):
