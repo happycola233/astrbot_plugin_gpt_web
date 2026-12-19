@@ -49,6 +49,8 @@ from .page import PageError, PageReader, excerpt
 REPLY_MARK = "_gpt_web_reply"
 # An empty system prompt would be filled by the relay with its own.
 FALLBACK_PROMPT = "You are a helpful assistant."
+# Stands in for the system prompt, which goes into a message of its own.
+POINTER_PROMPT = "Follow the system message."
 ATTEMPTS = 3
 # Errors of the relay's upstream that a second try usually gets past.
 PASSING_ERRORS = re.compile(
@@ -230,17 +232,23 @@ class GptWeb(Star):
             and not any(str(t.get("type")).startswith("web_search") for t in native)
         ):
             native.append({"type": "web_search"})
-        if not (payloads.get("instructions") or extra.get("instructions")):
-            payloads["instructions"] = FALLBACK_PROMPT
+        system = payloads.get("instructions")
+        payloads["instructions"] = POINTER_PROMPT if system else FALLBACK_PROMPT
+        if system:
+            # Some accounts behind a relay put their own system prompt over the
+            # instructions. A system message still has the last word.
+            message = {"role": "system", "content": system}
+            payloads["input"] = [message, *payloads["input"]]
         if pinned and "prompt_cache_key" not in {**payloads, **extra}:
             # Requests with the same beginning go to the same cache.
-            start = str(payloads.get("instructions") or extra.get("instructions"))
+            start = str(system or extra.get("instructions") or FALLBACK_PROMPT)
             digest = hashlib.sha256(start.encode()).hexdigest()
             payloads["prompt_cache_key"] = f"astrbot-{digest[:24]}"
-        if "tools" in extra:
-            # They are in the tool list now; here they would replace it.
+        # The tools are in the tool list now; here they would replace it.
+        dropped = {"tools"} if pinned else {"tools", "prompt_cache_key"}
+        if dropped & extra.keys():
             provider = copy.copy(provider)
-            rest = {key: value for key, value in extra.items() if key != "tools"}
+            rest = {key: extra[key] for key in extra.keys() - dropped}
             provider.provider_config = {
                 **provider.provider_config,
                 "custom_extra_body": rest,
@@ -275,9 +283,7 @@ class GptWeb(Star):
             # A relay sends requests with one cache key to one upstream account.
             # While that is out of quota, only a request without the key gets
             # through, so AstrBot must not spend its own retries on this one.
-            single = (
-                "prompt_cache_key" in request and "prompt_cache_key" not in payloads
-            )
+            single = attempt == 1 and self._is_gpt(provider, payloads)
             limits = {"request_max_retries": 1} if single else {}
             try:
                 async with aclosing(

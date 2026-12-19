@@ -171,9 +171,9 @@ def test_reply_searches_and_keeps_the_other_tools(monkeypatch):
         "roll",
         "web_search",
     ]
-    assert seen[0]["instructions"] == "你是群里的机器人" and seen[0]["reasoning"] == {
-        "effort": "high"
-    }
+    # A relay's own prompt covers the instructions, but not a system message.
+    assert seen[0]["input"][0] == {"role": "system", "content": "你是群里的机器人"}
+    assert seen[0]["instructions"] and seen[0]["reasoning"] == {"effort": "high"}
     assert main.REPLY_MARK not in seen[0]
     assert main.strip_records(answer.completion_text) == "晴。"
     assert "web_search「天气」" in main.leading_record(answer.completion_text)
@@ -201,9 +201,10 @@ def test_passing_failure_is_tried_again(monkeypatch, failure):
     assert len(seen) == 2 and main.strip_records(answer.completion_text) == "晴。"
 
 
-def test_rate_limited_account_is_left_at_once(monkeypatch):
+@pytest.mark.parametrize("extra", [None, {"prompt_cache_key": "mine"}])
+def test_rate_limited_account_is_left_at_once(monkeypatch, extra):
     # The cache key ties a request to one upstream account of a relay.
-    answer, seen = chat(monkeypatch, [429, "ok"], **REPLY)
+    answer, seen = chat(monkeypatch, [429, "ok"], extra=extra, **REPLY)
     assert main.strip_records(answer.completion_text) == "晴。"
     assert ["prompt_cache_key" in request for request in seen] == [True, False]
 
