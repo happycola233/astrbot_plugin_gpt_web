@@ -123,9 +123,7 @@ def chat(monkeypatch, *, config=None, extra=None, **call):
         before = json.dumps(settings["custom_extra_body"])
         try:
             provider = source.ProviderOpenAIResponses(settings, {})
-            answer = await provider.text_chat(
-                prompt="今天天气", **call
-            )
+            answer = await provider.text_chat(prompt="今天天气", **call)
             assert json.dumps(provider.provider_config["custom_extra_body"]) == before
             return answer
         finally:
