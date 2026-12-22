@@ -1,6 +1,7 @@
 """Which addresses are opened, and what is read from a page."""
 
 import asyncio
+import io
 
 import pytest
 
@@ -9,6 +10,7 @@ pytest.importorskip("aiohttp")
 from aiohttp import web  # noqa: E402
 from astrbot_plugin_gpt_web import page as pages  # noqa: E402
 from astrbot_plugin_gpt_web.page import Page, PageError, PageReader, Raw  # noqa: E402
+from PIL import Image  # noqa: E402
 
 
 def read(url, **options):
@@ -35,6 +37,8 @@ def read(url, **options):
 def test_private_addresses_are_refused(url, proxy):
     with pytest.raises(PageError):
         read(url, proxy=proxy)
+    with pytest.raises(PageError):
+        asyncio.run(PageReader().look(url, proxy=proxy))
 
 
 async def serve(routes, work):
@@ -110,6 +114,42 @@ def test_empty_shell_goes_to_the_renderer(monkeypatch):
     assert read("https://a.com", render=True).text == "真正的内容"
     with pytest.raises(PageError, match="没有文字"):
         read("https://a.com", render=False)
+
+
+def test_page_is_seen_screen_by_screen(monkeypatch):
+    """The model scrolls by number, and must learn where the page ends."""
+    colors = ["red", "lime", "blue"]
+    whole = Image.new("RGB", (100, 240))
+    for index, color in enumerate(colors):
+        whole.paste(color, (0, index * 100, 100, 240))
+    asked = []
+
+    async def capture(self, url, kind, proxy):
+        asked.append(kind)
+        picture = whole if kind == "pageshot" else whole.crop((0, 0, 100, 100))
+        buffer = io.BytesIO()
+        picture.save(buffer, "PNG")
+        return buffer.getvalue()
+
+    monkeypatch.setattr(pages, "check_host", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(PageReader, "_capture", capture)
+
+    async def work():
+        reader = PageReader()
+        shots = [await reader.look("https://a.com", number) for number in (1, 2, 3)]
+        with pytest.raises(PageError, match="第 3 屏就结束了"):
+            await reader.look("https://a.com", 4)
+        return shots
+
+    shots = asyncio.run(work())
+    # The whole page is only fetched to scroll, and only once.
+    assert asked == ["screenshot", "pageshot"]
+    assert [shot.screens for shot in shots] == [0, 3, 3]
+    for shot, color in zip(shots, [(254, 0, 0), (0, 255, 1), (0, 0, 254)], strict=True):
+        with Image.open(io.BytesIO(shot.data)) as image:
+            assert image.format == "JPEG"
+            middle = image.getpixel((50, image.height // 2))
+            assert all(abs(a - b) < 12 for a, b in zip(middle, color, strict=True))
 
 
 def test_long_page_can_be_read_to_the_end():

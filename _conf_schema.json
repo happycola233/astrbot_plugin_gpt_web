@@ -17,6 +17,12 @@
     "default": true,
     "hint": "有些网页的内容要靠 JS 加载，直接打开是空的。打开后，这类网页和拒绝访问的网页会交给 r.jina.ai（第三方服务，免费）渲染，它会看到网址。"
   },
+  "screenshot": {
+    "type": "bool",
+    "description": "让它看得到网页的样子",
+    "default": true,
+    "hint": "需要看排版、配色或图片时，模型会给网页截一张图。截图由 r.jina.ai（第三方服务，免费）来做，它会看到网址。模型不支持看图时不会用。"
+  },
   "max_chars": {
     "type": "int",
     "description": "读网页一次最多给模型多少字",

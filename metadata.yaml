@@ -1,7 +1,7 @@
 name: astrbot_plugin_gpt_web
 display_name: GPT 联网
-desc: 让 GPT 一边用自带的联网搜索，一边还能用插件的工具；去掉回复里的引用网址和「我先查一下」；再给模型一个读网页的工具，看到的是网页现在的内容。
-version: v1.1.1
+desc: 让 GPT 一边用自带的联网搜索，一边还能用插件的工具；去掉回复里的引用网址和「我先查一下」；再让模型能读网页、看网页长什么样，看到的都是网页现在的内容。
+version: v1.2.0
 author: happycola233
 repo: https://github.com/happycola233/astrbot_plugin_gpt_web
 astrbot_version: ">=4.30.0"

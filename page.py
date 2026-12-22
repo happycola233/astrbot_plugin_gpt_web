@@ -1,4 +1,4 @@
-"""Open a web page the way it is now and turn it into text.
+"""Open a web page the way it is now and turn it into text, or a picture.
 
 Addresses come from a chat, so only public hosts on the usual ports are opened.
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import io
 import ipaddress
+import math
 import re
 import socket
 import time
@@ -17,6 +18,7 @@ from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
+from PIL import Image
 
 HEADERS = {
     "User-Agent": (
@@ -41,6 +43,24 @@ HEAD_START = 3.0
 THIN_CHARS = 200
 KEEP_SECONDS = 600
 KEEP_PAGES = 20
+KEEP_PICTURES = 5
+MAX_PICTURE_BYTES = 24 * 1024 * 1024
+# A picture for the model stays below this, so it always fits into a request.
+MAX_SCREEN_BYTES = 900 * 1024
+# What is left below the last screen belongs to it when it is this little.
+SCREEN_REST = 0.15
+# Taken too early, a page is still fading in and its large pictures are missing.
+PICTURE_HEADERS = {
+    "X-Respond-Timing": "network-idle",
+    "X-Timeout": "15",
+    "X-Locale": "zh-CN",
+    "X-No-Cache": "true",
+}
+PICTURE_ERRORS = {
+    422: "找不到这个网站",
+    429: "刚才截得太多，过一会儿才能再截",
+    451: "这个网站不让截图",
+}
 
 NOISE = [
     "script",
@@ -81,6 +101,17 @@ class Raw:
     kind: str
     charset: str | None
     body: bytes
+
+
+@dataclass
+class Shot:
+    """One screen of a page as a JPEG picture."""
+
+    url: str
+    data: bytes
+    screen: int
+    # How many screens the page has; 0 as long as only the first was taken.
+    screens: int = 0
 
 
 def is_public(address: str) -> bool:
@@ -252,11 +283,41 @@ def to_page(raw: Raw) -> Page:
     raise PageError(f"这不是网页，是 {kind or '未知类型'} 文件")
 
 
+def cut_screen(picture: bytes, screen: int) -> tuple[bytes, int]:
+    """Cut one screen out of the picture of a whole page.
+
+    Args:
+        picture: The picture, as wide as a screen is high.
+        screen: Which screen, from 1.
+
+    Returns:
+        The screen as JPEG, and how many there are.
+
+    Raises:
+        PageError: The page ends before that screen.
+    """
+    with Image.open(io.BytesIO(picture)) as image:
+        side = image.width
+        screens = max(1, math.ceil(image.height / side - SCREEN_REST))
+        if screen > screens:
+            raise PageError(f"网页到第 {screens} 屏就结束了")
+        bottom = image.height if screen == screens else screen * side
+        part = image.crop((0, (screen - 1) * side, side, bottom)).convert("RGB")
+    for quality in (85, 70, 50):
+        buffer = io.BytesIO()
+        part.save(buffer, "JPEG", quality=quality)
+        if buffer.tell() <= MAX_SCREEN_BYTES:
+            break
+    return buffer.getvalue(), screens
+
+
 class PageReader:
     """Opens pages, with a proxy and a rendering service as second chances."""
 
     def __init__(self) -> None:
         self._kept: OrderedDict[str, tuple[float, Page]] = OrderedDict()
+        # Pictures of whole pages, for looking further down.
+        self._pictures: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
 
     async def read(self, url: str, *, proxy: str = "", render: bool = True) -> Page:
         """Open a page.
@@ -298,6 +359,66 @@ class PageReader:
         while len(self._kept) > KEEP_PAGES:
             self._kept.popitem(last=False)
         return page
+
+    async def look(self, url: str, screen: int = 1, *, proxy: str = "") -> Shot:
+        """Take a picture of a page the way a desktop browser shows it.
+
+        r.jina.ai runs the browser, so none is needed here.
+
+        Args:
+            url: Address of the page.
+            screen: Which part of the page, counted in screens from the top.
+            proxy: HTTP proxy for reaching the service.
+
+        Returns:
+            The picture.
+
+        Raises:
+            PageError: There is no picture.
+        """
+        url, screen = normal_url(url), max(1, screen)
+        kept = self._pictures.get(url)
+        if kept and time.monotonic() - kept[0] < KEEP_SECONDS:
+            data, screens = await asyncio.to_thread(cut_screen, kept[1], screen)
+            return Shot(url, data, screen, screens)
+        await check_host(url, must_resolve=not proxy)
+        if screen == 1:
+            # The visible part alone comes much sooner than the whole page.
+            picture = await self._capture(url, "screenshot", proxy)
+            data, _ = await asyncio.to_thread(cut_screen, picture, 1)
+            return Shot(url, data, 1)
+        picture = await self._capture(url, "pageshot", proxy)
+        self._pictures[url] = (time.monotonic(), picture)
+        while len(self._pictures) > KEEP_PICTURES:
+            self._pictures.popitem(last=False)
+        data, screens = await asyncio.to_thread(cut_screen, picture, screen)
+        return Shot(url, data, screen, screens)
+
+    async def _capture(self, url: str, kind: str, proxy: str) -> bytes:
+        """Let r.jina.ai take a picture of a page."""
+        try:
+            async with aiohttp.ClientSession(timeout=RENDER_TIMEOUT) as session:
+                async with session.get(
+                    RENDERER + url,
+                    proxy=proxy or None,
+                    headers={**PICTURE_HEADERS, "X-Return-Format": kind},
+                ) as answer:
+                    if answer.status >= 400:
+                        raise PageError(
+                            PICTURE_ERRORS.get(answer.status, "截图服务没截到")
+                        )
+                    if not answer.content_type.startswith("image/"):
+                        raise PageError("截图服务没截到")
+                    picture = await answer.content.read(MAX_PICTURE_BYTES)
+                    while piece := await answer.content.read(MAX_PICTURE_BYTES):
+                        picture += piece
+                        if len(picture) > MAX_PICTURE_BYTES:
+                            raise PageError("网页太长，截不下来")
+                    return picture
+        except TimeoutError as error:
+            raise PageError("网页太久没有打开") from error
+        except (aiohttp.ClientError, OSError) as error:
+            raise PageError("连不上截图服务") from error
 
     async def _open(self, url: str, proxy: str) -> Raw:
         """Open a page directly, and through the proxy when that takes long."""
