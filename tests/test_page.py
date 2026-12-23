@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import socket
 
 import pytest
 
@@ -82,6 +83,37 @@ def test_name_that_turns_private_is_refused_when_connecting(monkeypatch):
     monkeypatch.setattr(pages, "check_host", passes)
     with pytest.raises(PageError, match="连不上"):
         read("http://localhost/")
+
+
+@pytest.mark.parametrize(
+    ("addresses", "opened"),
+    [(["2001::1"], True), (["2001::1", "192.168.1.5"], False)],
+)
+def test_blocked_site_is_no_private_network(monkeypatch, addresses, opened):
+    """Lookups of blocked sites are answered with made-up addresses."""
+
+    def lookup(host, port, *args, **kwargs):
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", (address, port or 0, 0, 0))
+            if ":" in address
+            else (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 0))
+            for address in addresses
+        ]
+
+    async def answer(request):
+        return web.Response(text="<html><p>视频</p></html>", content_type="text/html")
+
+    async def work(proxy, port):
+        monkeypatch.setattr(socket, "getaddrinfo", lookup)
+        return await PageReader().read(
+            "http://blocked.example/", proxy=proxy, render=False
+        )
+
+    if opened:
+        assert asyncio.run(serve({"/": answer}, work)).text == "视频"
+    else:
+        with pytest.raises(PageError, match="内网"):
+            asyncio.run(serve({"/": answer}, work))
 
 
 def test_article_is_read_without_the_frame():

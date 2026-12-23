@@ -368,7 +368,7 @@ class GptWeb(Star):
 
     @filter.llm_tool(name="read_web_page")
     async def read_web_page(self, event: AstrMessageEvent, url: str, start: int = 1):
-        """打开一个网址，读网页现在的内容，PDF 和纯文本也行。有人发来链接、或者要看某个具体网页时用它。联网搜索看到的只是搜索引擎以前存下的内容，可能是旧的，也打不开指定的网页。
+        """打开一个网址，读网页现在的内容，PDF 和纯文本也行。有人发来链接、或者要看某个具体网页时用它。联网搜索看到的只是搜索引擎以前存下的内容，可能是旧的，也打不开指定的网页。搜东西别用它开谷歌，谷歌的搜索结果页读不出来。
 
         Args:
             url(string): 完整的网址。

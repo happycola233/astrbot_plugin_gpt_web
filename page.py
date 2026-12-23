@@ -35,6 +35,9 @@ RENDERER = "https://r.jina.ai/"
 PORTS = {80, 443}
 # Clash and similar proxies answer name lookups with stand-ins from this range.
 PROXY_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+# Where a site is blocked, lookups of its name get made-up answers. The IPv6 ones
+# are from this range: no website, but no private network either.
+MADE_UP_NETWORK = ipaddress.ip_network("2001::/32")
 MAX_BYTES = 8 * 1024 * 1024
 MAX_REDIRECTS = 6
 # How long a direct connection may take before the proxy tries as well.
@@ -126,6 +129,12 @@ def is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
+def is_made_up(address: str) -> bool:
+    """Whether a lookup gave an address that only stands for a blocked site."""
+    ip = ipaddress.ip_address(address.split("%")[0])
+    return ip.version == 6 and ip in MADE_UP_NETWORK
+
+
 class PublicResolver(AbstractResolver):
     """Resolves names and refuses those that point into a private network.
 
@@ -189,8 +198,9 @@ async def check_host(url: str, *, must_resolve: bool) -> None:
         if must_resolve:
             raise PageError("找不到这个网站") from error
         return
-    if any(not is_public(str(item[4][0])) for item in found):
-        raise PageError("内网地址不能打开")
+    for address in {str(item[4][0]) for item in found}:
+        if not is_public(address) and not is_made_up(address):
+            raise PageError("内网地址不能打开")
 
 
 def decode(raw: Raw) -> str:
