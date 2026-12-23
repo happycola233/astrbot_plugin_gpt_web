@@ -227,3 +227,35 @@ def test_one_system_prompt_goes_to_one_cache(monkeypatch):
         monkeypatch, extra={"prompt_cache_key": "mine"}, system_prompt="你是云朵"
     )
     assert seen[0]["prompt_cache_key"] == "mine"
+
+
+@pytest.mark.parametrize(
+    ("config", "senses", "offered"),
+    [
+        ({}, None, True),
+        ({"screenshot": False}, None, False),
+        # Nor to a model that cannot see.
+        ({}, ["text"], False),
+    ],
+)
+def test_pictures_of_pages_can_be_switched_off(config, senses, offered):
+    async def run():
+        model = SimpleNamespace(provider_config={"modalities": senses})
+        context = SimpleNamespace(get_using_provider=lambda origin: model)
+        tools = ToolSet(
+            [
+                FunctionTool(name=name, description="", parameters={})
+                for name in ("roll", main.LOOK_TOOL)
+            ]
+        )
+        plugin = main.GptWeb(context, config)
+        try:
+            await plugin.offer_looking(
+                SimpleNamespace(unified_msg_origin="chat"),
+                SimpleNamespace(func_tool=tools),
+            )
+        finally:
+            await plugin.terminate()
+        return tools.names()
+
+    assert asyncio.run(run()) == ["roll", main.LOOK_TOOL][: 1 + offered]
