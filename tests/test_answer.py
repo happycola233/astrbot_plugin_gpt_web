@@ -57,14 +57,19 @@ def test_forced_citations_go_and_wanted_links_stay(text, expected):
             "晴",
         ),
         ([message("我查一下"), SEARCH, message("晴")], "晴"),
-        ([message("我掷一次", "commentary"), CALL], ""),
-        ([message("我掷一次"), CALL], ""),
+        ([message("我掷一次", "commentary"), CALL], "我掷一次"),
+        ([message("我查一下"), SEARCH, message("再掷一次"), CALL], "再掷一次"),
+        ([message("我查一下"), SEARCH, CALL], ""),
         ([message("在", "commentary")], "在"),
         ([message("在")], "在"),
     ],
 )
 def test_only_the_answer_is_kept(items, answer):
     assert answer_text(items)[0] == answer
+
+
+def test_words_before_a_tool_can_be_left_out():
+    assert answer_text([message("我掷一次"), CALL], aside=False) == ("", "我掷一次")
 
 
 def test_record_names_searches_and_never_reaches_the_chat():

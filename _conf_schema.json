@@ -5,6 +5,12 @@
     "default": true,
     "hint": "用 GPT 自带的联网搜索，搜索费由模型提供商收。只在正式回复时开；看图、判断这类插件自己发起的调用不开，省钱也更快。"
   },
+  "say_first": {
+    "type": "bool",
+    "description": "查东西前先说一句",
+    "default": true,
+    "hint": "GPT 去查之前说的「我查一下」，马上单独发一条，查完再发回复。关掉就只发回复。装了「读空气」的话这里开着，发不发由那边的开关决定。"
+  },
   "proxy": {
     "type": "string",
     "description": "读网页用的代理",

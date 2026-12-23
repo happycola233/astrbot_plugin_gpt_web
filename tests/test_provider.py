@@ -56,7 +56,23 @@ ANSWER = [
 ]
 
 
-def chat(monkeypatch, *, config=None, extra=None, **call):
+class Event:
+    """The message being answered, and what the chat got to hear."""
+
+    def __init__(self):
+        self.heard, self.extras = [], {}
+
+    def get_extra(self, key):
+        return self.extras.get(key)
+
+    def set_extra(self, key, value):
+        self.extras[key] = value
+
+    async def send(self, chain):
+        self.heard.append((chain.type, chain.get_plain_text()))
+
+
+def chat(monkeypatch, *, config=None, extra=None, event=None, tool=False, **call):
     """One call through the wrapped provider: the answer and the requests."""
     seen = []
 
@@ -86,17 +102,12 @@ def chat(monkeypatch, *, config=None, extra=None, **call):
         answer = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await answer.prepare(request)
         events = [
-            {
-                "type": "response.output_text.delta",
-                "item_id": "m1",
-                "output_index": 0,
-                "content_index": 0,
-                "delta": "我查一下",
-                "logprobs": [],
-                "sequence_number": 1,
-            },
-            {"type": "response.completed", "response": done, "sequence_number": 2},
+            {"type": f"response.output_item.{state}", "output_index": at, "item": item}
+            for at, item in enumerate(ANSWER)
+            for state in ("added", "done")
         ]
+        events.append({"type": "response.completed", "response": done})
+        events = [{**one, "sequence_number": at} for at, one in enumerate(events)]
         for event in events:
             await answer.write(
                 f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
@@ -123,6 +134,10 @@ def chat(monkeypatch, *, config=None, extra=None, **call):
         before = json.dumps(settings["custom_extra_body"])
         try:
             provider = source.ProviderOpenAIResponses(settings, {})
+            if event is not None:
+                await plugin.note_chat(event, None)
+            if tool:
+                await plugin.leave_chat(event, None, None)
             answer = await provider.text_chat(prompt="今天天气", **call)
             assert json.dumps(provider.provider_config["custom_extra_body"]) == before
             return answer
@@ -160,6 +175,33 @@ def test_reply_searches_and_keeps_the_other_tools(monkeypatch):
     assert main.strip_records(answer.completion_text) == "晴。"
     assert "web_search「天气」" in main.leading_record(answer.completion_text)
     assert answer.usage.input_cached == 4
+
+
+def test_the_chat_hears_what_is_said_before_a_search(monkeypatch):
+    event = Event()
+    answer, seen = chat(monkeypatch, event=event, **REPLY)
+    assert event.heard == [("commentary", "我查一下")] and seen[0]["stream"]
+    assert main.strip_records(answer.completion_text) == "晴。"
+    assert "web_search「天气」" in main.leading_record(answer.completion_text)
+    # A repeated request says it again, but the chat has heard it.
+    chat(monkeypatch, event=event, **REPLY)
+    assert len(event.heard) == 1
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {**REPLY, "config": {"say_first": False}},
+        # An agent that works inside a tool does not talk to the chat.
+        {**REPLY, "tool": True},
+        # Another plugin asks GPT something while a message is being answered.
+        {},
+    ],
+)
+def test_the_chat_hears_nothing_that_is_not_meant_for_it(monkeypatch, call):
+    event = Event()
+    answer, _ = chat(monkeypatch, event=event, **call)
+    assert not event.heard and answer.completion_text.endswith("晴。")
 
 
 def test_tools_from_the_custom_body_join_the_others(monkeypatch):

@@ -55,38 +55,50 @@ def output_items(response: Any) -> list[Any]:
     return list(items) if isinstance(items, (list, tuple)) else []
 
 
-def answer_text(items: list[Any]) -> tuple[str, str]:
+def is_search(item: Any) -> bool:
+    """Whether an output item is a call the provider runs by itself."""
+    kind = str(get(item, "type") or "")
+    return kind.endswith("_call") and kind != "function_call"
+
+
+def message_text(item: Any) -> str:
+    """The text of an output item of the type ``message``."""
+    return "".join(
+        str(get(part, "text") or get(part, "refusal") or "")
+        for part in get(item, "content") or []
+    ).strip()
+
+
+def answer_text(items: list[Any], aside: bool = True) -> tuple[str, str]:
     """Tell the answer from what the model said on the way to it.
 
     Args:
         items: The response's output items.
+        aside: Whether the words before a call of AstrBot's tools stay.
+            AstrBot sends them on their own.
 
     Returns:
         The answer, and the remarks that were left out.
     """
     said = []
-    last_call = -1
+    last_search = -1
     wants_tool = False
     for index, item in enumerate(items):
-        kind = str(get(item, "type") or "")
-        if kind.endswith("_call"):
-            last_call = index
-            wants_tool = wants_tool or kind == "function_call"
-        elif kind == "message":
-            text = "".join(
-                str(get(part, "text") or get(part, "refusal") or "")
-                for part in get(item, "content") or []
-            )
-            if text.strip():
-                said.append((index, get(item, "phase"), text))
-    final = [entry for entry in said if entry[1] == "final_answer"]
-    if not final:
-        # Not every message carries a phase. What comes before a call is a remark.
-        final = [e for e in said if e[1] != "commentary" and e[0] > last_call]
-    if not final and not wants_tool:
-        final = said[-1:]
-    remarks = [text for index, phase, text in said if (index, phase, text) not in final]
-    return "\n".join(e[2].strip() for e in final), " ".join(remarks).strip()
+        if is_search(item):
+            last_search = index
+        elif get(item, "type") == "function_call":
+            wants_tool = True
+        elif get(item, "type") == "message" and (text := message_text(item)):
+            said.append((index, get(item, "phase"), text))
+    # Not every message carries a phase. What comes before a search is a remark.
+    after = [entry for entry in said if entry[0] > last_search]
+    if wants_tool:
+        final = after if aside else []
+    else:
+        final = [entry for entry in said if entry[1] == "final_answer"]
+        final = final or [e for e in after if e[1] != "commentary"] or said[-1:]
+    remarks = [entry[2] for entry in said if entry not in final]
+    return "\n".join(entry[2] for entry in final), " ".join(remarks)
 
 
 def strip_citations(text: str) -> str:

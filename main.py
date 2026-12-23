@@ -4,8 +4,8 @@ AstrBot's OpenAI Responses provider needs help in three places:
 
 - tools in the custom request body replace AstrBot's function tools instead of
   joining them, so the model loses them all once the web search is on;
-- remarks from the ``commentary`` channel ("let me check") and the citations
-  the search forces on the model are glued into the reply;
+- the citations the search forces on the model, and what it says before it
+  searches ("let me check"), are glued into the reply;
 - the searches leave no trace in the chat history.
 
 The plugin wraps five methods of the provider class. If AstrBot's internals
@@ -20,13 +20,15 @@ import copy
 import hashlib
 import sys
 from contextlib import aclosing
+from contextvars import ContextVar
 from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Plain
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star
+from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 from mcp.types import CallToolResult, ImageContent, TextContent
 
 from .answer import (
@@ -39,6 +41,7 @@ from .answer import (
     strip_citations,
     strip_records,
 )
+from .listener import Listener
 from .page import PageError, PageReader, excerpt
 
 # In a payload: this call comes from AstrBot's tool loop, so it is a reply.
@@ -48,6 +51,13 @@ POINTER_PROMPT = "Follow the system message."
 # For calls that come without one: an empty field may get filled on the way.
 FALLBACK_PROMPT = "You are a helpful assistant."
 LOOK_TOOL = "look_at_web_page"
+# The message being answered. What GPT says before a search goes there.
+_ANSWERING: ContextVar[AstrMessageEvent | None] = ContextVar(
+    "gpt_web_answering", default=None
+)
+# The type of such a message, so that other plugins can tell it from a reply.
+COMMENTARY = "commentary"
+_SAID_EXTRA = "gpt_web_said"
 _RECORD_EXTRA = "gpt_web_record"
 _WRAPPER_FLAG = "__gpt_web__"
 
@@ -134,8 +144,12 @@ class GptWeb(Star):
 
         def make_query(original: Any) -> Any:
             async def _query(provider, payloads, tools, **kwargs):
+                event = plugin._waiting(provider, payloads)
                 request = plugin._dress(provider, payloads, tools)
-                return await original(*request, **kwargs)
+                if event is None:
+                    return await original(*request, **kwargs)
+                stream = Provider._query_stream.__wrapped__
+                return await plugin._listen(event, stream, *request, **kwargs)
 
             return _query
 
@@ -165,6 +179,58 @@ class GptWeb(Star):
     @staticmethod
     def _is_gpt(provider: Any, payloads: dict) -> bool:
         return "gpt" in str(payloads.get("model") or provider.get_model()).lower()
+
+    def _waiting(self, provider: Any, payloads: dict) -> AstrMessageEvent | None:
+        """The message whose chat hears what GPT says before a search, if any."""
+        if (
+            not payloads.get(REPLY_MARK)
+            or not self._is_gpt(provider, payloads)
+            or not self.config.get("say_first", True)
+        ):
+            return None
+        return _ANSWERING.get()
+
+    async def _listen(
+        self,
+        event: AstrMessageEvent,
+        stream: Any,
+        provider: Any,
+        payloads: dict,
+        tools: Any,
+        **kwargs: Any,
+    ) -> LLMResponse:
+        """Send one request and pass on at once what GPT says before a search.
+
+        Args:
+            event: The message being answered.
+            stream: The provider's own method for streamed requests.
+            provider: The provider.
+            payloads: The request.
+            tools: The tools of the request.
+            **kwargs: What else the method takes.
+
+        Returns:
+            The whole answer, as without streaming.
+        """
+
+        async def say(text: str) -> None:
+            text = strip_citations(text)
+            # Once per reply is enough, also when a request had to be repeated.
+            if not text or event.get_extra(_SAID_EXTRA):
+                return
+            event.set_extra(_SAID_EXTRA, True)
+            try:
+                await event.send(MessageChain(type=COMMENTARY).message(text))
+            except Exception as error:
+                logger.warning(f"[GPT 联网] 搜之前那句话没发出去：{error}")
+
+        provider = copy.copy(provider)
+        provider.client = Listener(provider.client, say)
+        answer = None
+        async with aclosing(stream(provider, payloads, tools, **kwargs)) as answers:
+            async for answer in answers:
+                pass
+        return answer
 
     def _dress(
         self, provider: Any, payloads: dict, tools: Any
@@ -219,16 +285,15 @@ class GptWeb(Star):
             items = output_items(response)
             if not any(str(getattr(i, "type", "")) == "message" for i in items):
                 return
-            text, remarks = answer_text(items)
+            text, remarks = answer_text(items, self.config.get("say_first", True))
             text = strip_citations(text)
             if not text:
-                # Only a remark before a tool call: no empty message either.
+                # Nothing but a call of a tool: no empty message either.
                 answer.result_chain = None
             answer.completion_text = text
             if remarks:
-                logger.info(
-                    f"[GPT 联网] 去掉了过程话：{' '.join(remarks.split())[:120]}"
-                )
+                remarks = " ".join(remarks.split())[:120]
+                logger.info(f"[GPT 联网] 搜之前说的话不放进回复：{remarks}")
         except Exception as error:
             logger.error(f"[GPT 联网] 整理回复出错，原样保留：{error}", exc_info=True)
 
@@ -244,6 +309,18 @@ class GptWeb(Star):
             return answer
 
         return text_chat
+
+    # ---- who hears what GPT says before a search ----
+
+    @filter.on_llm_request()
+    async def note_chat(self, event: AstrMessageEvent, req: ProviderRequest):
+        """Know which message is being answered. Nobody waits for a scheduled task."""
+        _ANSWERING.set(None if isinstance(event, AgentWakeupEvent) else event)
+
+    @filter.on_using_llm_tool()
+    async def leave_chat(self, event: AstrMessageEvent, tool: Any, tool_args: Any):
+        """What an agent says that works inside a tool is not for the chat."""
+        _ANSWERING.set(None)
 
     # ---- the record of searches: into the history, never into the chat ----
 
