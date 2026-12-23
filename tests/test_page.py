@@ -30,12 +30,16 @@ def read(url, **options):
         "http://172.20.0.1/",
         "http://169.254.169.254/latest/meta-data/",
         "http://0.0.0.0/",
+        "http://[64:ff9b::7f00:1]/",
+        "http://[::10.0.0.1]/",
+        "http://[fec0::1]/",
         "http://example.com:6185/",
         "file:///etc/passwd",
     ],
 )
 @pytest.mark.parametrize("proxy", ["", "http://127.0.0.1:9"])
-def test_private_addresses_are_refused(url, proxy):
+def test_private_addresses_are_refused(monkeypatch, url, proxy):
+    monkeypatch.setattr(pages, "NAME_SERVICES", ())
     with pytest.raises(PageError):
         read(url, proxy=proxy)
     with pytest.raises(PageError):
@@ -77,7 +81,7 @@ def test_redirect_into_the_private_network_is_refused(monkeypatch):
 def test_name_that_turns_private_is_refused_when_connecting(monkeypatch):
     """The address is checked again by the connection itself."""
 
-    async def passes(url, *, must_resolve):
+    async def passes(url, proxy):
         return None
 
     monkeypatch.setattr(pages, "check_host", passes)
@@ -86,34 +90,46 @@ def test_name_that_turns_private_is_refused_when_connecting(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("addresses", "opened"),
-    [(["2001::1"], True), (["2001::1", "192.168.1.5"], False)],
+    ("proxy", "real", "local", "refused"),
+    [
+        # Where a site is blocked, the own network may answer with anything.
+        ("http://proxy", ["142.250.1.1"], ["127.0.0.1"], None),
+        ("", None, ["174.132.167.252", "2001::1"], None),
+        # The proxy could take the private one of two.
+        ("http://proxy", ["142.250.1.1", "10.0.0.5"], ["142.250.1.1"], "内网"),
+        # Names that only the own network knows.
+        ("http://proxy", [], ["172.18.0.3"], "找不到"),
+        ("", None, ["172.18.0.3"], "内网"),
+        # Nobody could be asked through the proxy.
+        ("http://proxy", None, ["172.18.0.3"], "内网"),
+    ],
 )
-def test_blocked_site_is_no_private_network(monkeypatch, addresses, opened):
-    """Lookups of blocked sites are answered with made-up addresses."""
+def test_the_real_address_decides(monkeypatch, proxy, real, local, refused):
+    async def ask(host, proxy):
+        return real
 
-    def lookup(host, port, *args, **kwargs):
-        return [
-            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", (address, port or 0, 0, 0))
-            if ":" in address
-            else (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 0))
-            for address in addresses
-        ]
-
-    async def answer(request):
-        return web.Response(text="<html><p>视频</p></html>", content_type="text/html")
-
-    async def work(proxy, port):
-        monkeypatch.setattr(socket, "getaddrinfo", lookup)
-        return await PageReader().read(
-            "http://blocked.example/", proxy=proxy, render=False
-        )
-
-    if opened:
-        assert asyncio.run(serve({"/": answer}, work)).text == "视频"
+    monkeypatch.setattr(pages, "real_addresses", ask)
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (x, 0)) for x in local]
+    )
+    check = pages.check_host("https://site.example/", proxy)
+    if refused is None:
+        asyncio.run(check)
     else:
-        with pytest.raises(PageError, match="内网"):
-            asyncio.run(serve({"/": answer}, work))
+        with pytest.raises(PageError, match=refused):
+            asyncio.run(check)
+
+
+def test_only_public_addresses_are_connected_to(monkeypatch):
+    async def resolve(self, host, port=0, family=0):
+        return [{"host": "127.0.0.1"}, {"host": "8.8.8.8"}, {"host": "2001::1"}]
+
+    monkeypatch.setattr(pages.aiohttp.ThreadedResolver, "resolve", resolve)
+
+    async def work():
+        return await pages.PublicResolver().resolve("site.example")
+
+    assert [item["host"] for item in asyncio.run(work())] == ["8.8.8.8"]
 
 
 def test_article_is_read_without_the_frame():

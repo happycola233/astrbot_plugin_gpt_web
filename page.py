@@ -35,9 +35,18 @@ RENDERER = "https://r.jina.ai/"
 PORTS = {80, 443}
 # Clash and similar proxies answer name lookups with stand-ins from this range.
 PROXY_NETWORK = ipaddress.ip_network("198.18.0.0/15")
-# Where a site is blocked, lookups of its name get made-up answers. The IPv6 ones
-# are from this range: no website, but no private network either.
-MADE_UP_NETWORK = ipaddress.ip_network("2001::/32")
+# IPv6 ranges whose addresses end in an IPv4 address.
+IPV4_INSIDE = [
+    ipaddress.ip_network(network)
+    for network in ("::/96", "::ffff:0:0/96", "64:ff9b::/96")
+]
+# They tell the real address of a site. Where it is blocked, an ordinary lookup
+# is answered with made-up addresses of any kind.
+NAME_SERVICES = (
+    "https://dns.google/resolve",
+    "https://cloudflare-dns.com/dns-query",
+)
+NAME_TIMEOUT = aiohttp.ClientTimeout(total=5)
 MAX_BYTES = 8 * 1024 * 1024
 MAX_REDIRECTS = 6
 # How long a direct connection may take before the proxy tries as well.
@@ -121,22 +130,20 @@ def is_public(address: str) -> bool:
     """Whether an IP address belongs to the open internet."""
     ip = ipaddress.ip_address(address.split("%")[0])
     if isinstance(ip, ipaddress.IPv6Address):
-        inner = ip.ipv4_mapped or ip.sixtofour
+        inner = ip.sixtofour
+        if any(ip in network for network in IPV4_INSIDE):
+            inner = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         if inner is not None:
             return is_public(str(inner))
+        if ip.is_site_local:
+            return False
     if ip.version == 4 and ip in PROXY_NETWORK:
         return True
     return ip.is_global and not ip.is_multicast
 
 
-def is_made_up(address: str) -> bool:
-    """Whether a lookup gave an address that only stands for a blocked site."""
-    ip = ipaddress.ip_address(address.split("%")[0])
-    return ip.version == 6 and ip in MADE_UP_NETWORK
-
-
 class PublicResolver(AbstractResolver):
-    """Resolves names and refuses those that point into a private network.
+    """Resolves names to their public addresses only.
 
     It runs when the connection is made, so a name cannot change its address
     between a check and the request.
@@ -149,9 +156,10 @@ class PublicResolver(AbstractResolver):
         self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
     ) -> list[ResolveResult]:
         found = await self._inner.resolve(host, port, family)
-        if any(not is_public(item["host"]) for item in found):
+        public = [item for item in found if is_public(item["host"])]
+        if not public:
             raise OSError(f"{host} is not a public host")
-        return found
+        return public
 
     async def close(self) -> None:
         await self._inner.close()
@@ -178,29 +186,68 @@ def normal_url(url: str) -> str:
     return url
 
 
-async def check_host(url: str, *, must_resolve: bool) -> None:
+async def real_addresses(host: str, proxy: str) -> list[str] | None:
+    """Ask for the addresses of a host through the proxy.
+
+    Returns:
+        The addresses, none for an unknown host. None when nobody answered.
+    """
+    async with aiohttp.ClientSession(timeout=NAME_TIMEOUT) as session:
+
+        async def ask(service: str, kind: str) -> list[str]:
+            async with session.get(
+                service,
+                params={"name": host, "type": kind},
+                headers={"Accept": "application/dns-json"},
+                proxy=proxy,
+                raise_for_status=True,
+            ) as answer:
+                records = (await answer.json(content_type=None)).get("Answer") or []
+            # The others are names that lead to these.
+            return [str(one["data"]) for one in records if one["type"] in (1, 28)]
+
+        for service in NAME_SERVICES:
+            try:
+                found = await asyncio.gather(ask(service, "A"), ask(service, "AAAA"))
+            except (aiohttp.ClientError, OSError, TimeoutError, ValueError):
+                continue
+            return [address for part in found for address in part]
+    return None
+
+
+async def check_host(url: str, proxy: str) -> None:
     """Refuse hosts inside a private network.
 
-    Args:
-        url: The address to open.
-        must_resolve: Whether an unknown name is an error. Behind a proxy it is
-            not, the proxy may know it.
+    A proxy connects to whichever address it finds, so all the real ones have to
+    be public. Without a proxy one is enough: PublicResolver uses no other, and
+    the rest may be made up because the site is blocked.
 
     Raises:
         PageError: The host is private or unknown.
     """
     host = urlsplit(url).hostname or ""
     try:
-        found = await asyncio.get_running_loop().getaddrinfo(
-            host, None, type=socket.SOCK_STREAM
-        )
-    except (OSError, UnicodeError) as error:
-        if must_resolve:
+        found: list[str] | None = [str(ipaddress.ip_address(host))]
+    except ValueError:
+        try:
+            name = host.encode("idna").decode()
+        except UnicodeError as error:
+            raise PageError("网址写得不对") from error
+        found = await real_addresses(name, proxy) if proxy else None
+    enough = all
+    if found is None:
+        enough = any
+        try:
+            local = await asyncio.get_running_loop().getaddrinfo(
+                host, None, type=socket.SOCK_STREAM
+            )
+        except OSError as error:
             raise PageError("找不到这个网站") from error
-        return
-    for address in {str(item[4][0]) for item in found}:
-        if not is_public(address) and not is_made_up(address):
-            raise PageError("内网地址不能打开")
+        found = [str(item[4][0]) for item in local]
+    if not found:
+        raise PageError("找不到这个网站")
+    if not enough(is_public(address) for address in found):
+        raise PageError("内网地址不能打开")
 
 
 def decode(raw: Raw) -> str:
@@ -347,7 +394,7 @@ class PageReader:
         kept = self._kept.get(url)
         if kept and time.monotonic() - kept[0] < KEEP_SECONDS:
             return kept[1]
-        await check_host(url, must_resolve=not proxy)
+        await check_host(url, proxy)
         page, reason = None, ""
         try:
             raw = await self._open(url, proxy)
@@ -391,7 +438,7 @@ class PageReader:
         if kept and time.monotonic() - kept[0] < KEEP_SECONDS:
             data, screens = await asyncio.to_thread(cut_screen, kept[1], screen)
             return Shot(url, data, screen, screens)
-        await check_host(url, must_resolve=not proxy)
+        await check_host(url, proxy)
         if screen == 1:
             # The visible part alone comes much sooner than the whole page.
             picture = await self._capture(url, "screenshot", proxy)
@@ -470,7 +517,7 @@ class PageReader:
                     target = answer.headers.get("Location")
                     if answer.status in (301, 302, 303, 307, 308) and target:
                         url = normal_url(urljoin(url, target))
-                        await check_host(url, must_resolve=not proxy)
+                        await check_host(url, proxy)
                         continue
                     body = bytearray()
                     async for piece in answer.content.iter_chunked(65536):
