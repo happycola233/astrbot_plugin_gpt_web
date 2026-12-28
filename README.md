@@ -1,8 +1,59 @@
-# GPT 联网
+<h1 align="center">
+  <img src="docs/logo.svg" width="96" height="96" alt="用电脑查资料的奶黄兔"><br>
+  GPT 联网
+</h1>
 
-[AstrBot](https://github.com/AstrBotDevs/AstrBot) 插件。让 GPT 用自带的联网搜索时不出岔子，再让模型能读网页、给网页截图（截图可以关掉）。
+<p align="center">
+  <strong>GPT 能上网查，插件工具也照常用。</strong><br>
+  查之前可以先回一句，查完再发答案。还可以读网页正文、看页面布局、把截图发到聊天里。
+</p>
 
-只管「OpenAI Responses」接入里名字带 `gpt` 的模型，别的模型不受影响。读网页、给网页截图的工具所有模型都能用。
+<p align="center">
+  <a href="#安装">安装</a> ·
+  <a href="#要装哪些插件">搭配</a> ·
+  <a href="#读网页">读网页</a> ·
+  <a href="#网页截图可以关">截图</a> ·
+  <a href="#配置">配置</a> ·
+  <a href="#限制">限制</a>
+</p>
+
+<p align="center">
+  <img src="docs/search-example.svg" width="100%" alt="对话示意。星屿问周末骑行的报名时间，云朵先说去查公告，查完再单独回复截止时间">
+</p>
+
+<p align="center"><sub>虚构的群聊示例。第一句由模型自己写，插件在开始搜索时把它单独发出去。</sub></p>
+
+## 要装哪些插件
+
+这套 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 插件可以单独装，也能一起用。
+
+| 想做什么 | 选哪个插件 |
+| --- | --- |
+| QQ 用 aiocqhttp 和 SnowLuma，希望没人 @ 时机器人也能接话 | [读空气](https://github.com/happycola233/astrbot_plugin_read_the_room) · 让模型判断什么时候回、回谁，还能记住群友、画群报 |
+| 已经有对话模型，想让机器人学群友的口吻 | [表达学习](https://github.com/happycola233/astrbot_plugin_expression_learner) · 从指定的 QQ 群学说话方式，回复时挑几条作参考。嵌入模型可选 |
+| 用 OpenAI Responses 接入 GPT，想联网搜索又保留插件工具 | **GPT 联网**（本页） · 让两类工具一起用。其他支持工具调用的模型也能读网页 |
+| QQ 用 aiocqhttp，想把 B 站分享变成能直接播放的视频 | [B 站视频发送](https://github.com/happycola233/astrbot_plugin_bilibili_video_sender) · 处理链接和小程序卡片。需要 ffmpeg，无需对话模型 |
+
+**先看你用的模型接入。** GPT 自带的搜索只对 **OpenAI Responses** 接入、模型名含 `gpt` 的请求生效，供应商还要支持 `web_search`。仅有 Chat Completions 接口时，安装本插件也不会多出 GPT 原生搜索。
+
+**只想让模型读链接**，其他支持工具调用的模型也能用 `read_web_page`。看网页截图还需要图像能力。已经有满意的联网方案，又不需要网页工具，可以跳过这个插件。
+
+**想让 QQ 机器人自己判断何时接话**，可以搭配 [读空气](https://github.com/happycola233/astrbot_plugin_read_the_room)。它还能把搜索记录放回对应的聊天上下文。只需要查资料，单装 GPT 联网就够了。
+
+## 安装
+
+需要 **AstrBot 4.30 或更高版本**。
+
+1. 在 AstrBot WebUI 的「插件」页从 GitHub 仓库安装。
+
+   ```text
+   https://github.com/happycola233/astrbot_plugin_gpt_web
+   ```
+
+2. 想使用 GPT 原生搜索，在「模型提供商」里添加 **OpenAI Responses**，让当前会话使用对应的 GPT 模型。保留「回复时开联网搜索」，无需手写 `web_search`。
+3. 让机器人查一条最近发布的公开公告，再让它用一个已启用的插件工具。想在等待时先收到一句话，按[先说一句再去查](#先说一句再去查)设置人格。
+
+> **费用和隐私**　原生搜索可能由模型提供商另外计费。网页渲染和截图默认可能把网址交给第三方 [Jina Reader](https://jina.ai/reader/)。不希望网址交给 Jina 时，关闭「打不开时交给 Jina 再试一次」和「支持网页截图」两个开关。
 
 ## 解决什么问题
 
@@ -11,10 +62,10 @@
 | 问题 | 装了插件 |
 | --- | --- |
 | 在自定义请求体里写上 `web_search`，插件提供的工具就全没了：AstrBot 发请求时是整个替换，不是合并 | 两边的工具都在 |
-| 搜索后的回复带着 `([github.com](https://…?utm_source=openai))`，写在提示词里也压不住 | 发出去之前去掉。你要的链接会留下 |
+| 搜索后的回复夹着一串自动引用网址 | 发出前清理自动引用，保留你明确要的链接。流式输出有[限制](#限制) |
 | 「我先查一下」和正式回答粘成一条 | 「我先查一下」马上单独发一条，查完再发回答。不想要就关掉，那样只发回答 |
 | 下一轮问「你刚才真的搜过吗」，它说没有 | 记下搜过什么，下一轮以程序的身份告诉它 |
-| 请求里没有缓存标识（`prompt_cache_key`），缓存时有时无 | 同一个人设带同一个标识。实测 10 次请求，不带标识命中 6 次，带上命中 10 次 |
+| 请求里没有缓存标识（`prompt_cache_key`），缓存时有时无 | 同一份系统提示词使用相同标识。一次对照中，不带标识命中 6/10 次，带上命中 10/10 次。实际命中率取决于服务商和请求内容 |
 
 ## 先说一句再去查
 
@@ -30,7 +81,7 @@
 
 - AstrBot 的「合并 Agent 中间消息」保持关闭（默认就是关的），开了会把用工具之前的那句又和回答合在一起。
 
-装了[读空气](https://github.com/happycola233/astrbot_plugin_read_the_room)的话，上面两条都不用管：它会教 GPT 先说一句，也不受那个开关影响。发不发由读空气的设置决定，这里的「查东西前先说一句」开着就行。
+搭配负责 QQ 群聊接话的 [读空气](https://github.com/happycola233/astrbot_plugin_read_the_room) 时，在它接管的聊天里不用再写上面的提示词。保持本插件的「查东西前先说一句」开启，在读空气的同名开关里决定发不发。
 
 ## 读网页
 
@@ -56,10 +107,11 @@ GPT 的联网搜索看到的是搜索引擎存下的内容，可能是旧的，�
 
 模型得支持看图。在「模型提供商」里把模型的「图像」能力关掉的话，插件不会把这个工具给它。
 
-## 怎么用
+## 自定义请求参数
 
-1. 在「模型提供商」里添加 OpenAI Responses，选好模型。
-2. 思考强度和思考摘要写在这个模型的自定义请求体里，例如：
+默认配置已经能开启搜索。需要指定搜索范围或思考参数时，在对应模型的「自定义请求体参数」里填写，已有内容请合并到同一份 JSON 里。
+
+1. 如果需要指定思考强度和摘要，可以这样写。
 
    ```json
    {"reasoning": {"effort": "high", "summary": "concise"}}
@@ -67,7 +119,7 @@ GPT 的联网搜索看到的是搜索引擎存下的内容，可能是旧的，�
 
    `summary` 建议写 `concise`。写 `auto` 或 `detailed` 时，GPT-6.2 Sol 想得不长就会给一个空的摘要：同样的题各测 16 次，`detailed` 全是空的，`concise` 次次都有。
 
-3. 在「插件」页用仓库地址 `https://github.com/happycola233/astrbot_plugin_gpt_web` 安装，需要 AstrBot 4.30.0 以上。不用自己写 `web_search`。想改搜索的参数时再写，插件会用你写的那份：
+2. 要改搜索的上下文大小，可以自己提供 `web_search`。插件会用你写的那份，不会再自动添加一份。
 
    ```json
    {"tools": [{"type": "web_search", "search_context_size": "low"}]}
@@ -80,9 +132,9 @@ GPT 的联网搜索看到的是搜索引擎存下的内容，可能是旧的，�
 | 回复时开联网搜索 | 开 | 只在正式回复时开。看图、判断这类插件自己发起的调用不开 |
 | 查东西前先说一句 | 开 | 关掉就只发正式回答，向 GPT 发的也不再是流式请求 |
 | 读网页用的代理 | 空 | HTTP 代理，例如 `http://127.0.0.1:7890` |
-| 打不开时交给 Jina 再试一次 | 开 | |
+| 打不开时交给 Jina 再试一次 | 开 | 直接读取失败或需要执行 JavaScript 时尝试第三方渲染 |
 | 支持网页截图 | 开 | 关掉就只读网页的文字 |
-| 读网页一次最多给模型多少字 | 8000 | |
+| 读网页一次最多给模型多少字 | 8000 | 长文可分段继续读，调大后单次消耗的 token 也可能更多 |
 
 ## 记录是怎么给模型看的
 
@@ -112,3 +164,7 @@ python -m pytest tests
 ```
 
 `test_provider.py` 要在装了 AstrBot 的环境里跑，否则会跳过。
+
+## 许可证
+
+[MIT](LICENSE)。

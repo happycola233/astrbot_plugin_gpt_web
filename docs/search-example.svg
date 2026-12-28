@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 306" width="860" height="306" role="img" aria-labelledby="title desc">
+  <title id="title">先回应，再去查</title>
+  <desc id="desc">星屿询问报名截止时间，云朵先回应，搜索后再单独发出答案。虚构对话示意。</desc>
+  <defs>
+    <linearGradient id="paper" x2="1" y2="1">
+      <stop stop-color="#f1f6ff"/><stop offset="1" stop-color="#e2f8f0"/>
+    </linearGradient>
+    <g id="cloud">
+      <circle r="24" fill="#49a6d9"/>
+      <path d="M-7 7a6 6 0 0 1-1-12 8 8 0 0 1 15.5 1A5.6 5.6 0 0 1 8 7Z" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/>
+    </g>
+  </defs>
+  <rect width="860" height="306" rx="24" fill="url(#paper)"/>
+  <g font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="22" fill="#193951">
+    <circle cx="797" cy="56" r="24" fill="#7772db"/>
+    <path d="m797 42 4.6 9.4 10.4 1.5-7.5 7.3 1.8 10.3-9.3-4.9-9.3 4.9 1.8-10.3-7.5-7.3 10.4-1.5Z" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M361 29H759V66Q759 84 741 84H361Q343 84 343 66V47Q343 29 361 29Z" fill="#c1f1df"/>
+    <text x="365" y="64">周末的环湖骑行，报名到什么时候呀？</text>
+    <use href="#cloud" x="63" y="133"/>
+    <path d="M101 106H320Q338 106 338 124V143Q338 161 320 161H119Q101 161 101 143Z" fill="#fff"/>
+    <text x="122" y="141">我去翻一下活动公告</text>
+    <g fill="#337465" font-size="17">
+      <g fill="none" stroke="#43977f" stroke-width="2" stroke-linecap="round" transform="translate(130 191)">
+        <circle r="7"/><path d="m5 5 6 6"/>
+      </g>
+      <text x="154" y="198">联网搜索</text>
+      <path d="M237 192H441" stroke="#a3d5c9" stroke-width="1.5" stroke-dasharray="4 5"/>
+    </g>
+    <use href="#cloud" x="63" y="250"/>
+    <path d="M101 222H473Q491 222 491 240V259Q491 277 473 277H119Q101 277 101 259Z" fill="#fff"/>
+    <text x="122" y="257">周五晚上八点截止，别等到周六啦</text>
+  </g>
+</svg>
