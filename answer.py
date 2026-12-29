@@ -56,9 +56,9 @@ def output_items(response: Any) -> list[Any]:
 
 
 def is_search(item: Any) -> bool:
-    """Whether an output item is a call the provider runs by itself."""
+    """Only a search should release the pending search preamble."""
     kind = str(get(item, "type") or "")
-    return kind.endswith("_call") and kind != "function_call"
+    return kind == "web_search_call"
 
 
 def message_text(item: Any) -> str:

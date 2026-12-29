@@ -4,6 +4,7 @@ import pytest
 from astrbot_plugin_gpt_web.answer import (
     answer_text,
     explain_records,
+    is_search,
     leading_record,
     record,
     strip_citations,
@@ -20,6 +21,12 @@ def message(text, phase=None):
 
 SEARCH = {"type": "web_search_call", "action": {"type": "search", "queries": ["天气"]}}
 CALL = {"type": "function_call", "name": "roll", "arguments": "{}"}
+
+
+def test_only_search_can_release_the_search_preamble():
+    assert is_search(SEARCH)
+    assert not is_search(CALL)
+    assert not is_search({"type": "image_generation_call"})
 
 
 @pytest.mark.parametrize(

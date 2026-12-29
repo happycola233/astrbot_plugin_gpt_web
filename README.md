@@ -33,12 +33,19 @@
 | 已经有对话模型，想让机器人学群友的口吻 | [表达学习](https://github.com/happycola233/astrbot_plugin_expression_learner) · 从指定的 QQ 群学说话方式，回复时挑几条作参考。嵌入模型可选 |
 | 用 OpenAI Responses 接入 GPT，想联网搜索又保留插件工具 | **GPT 联网**（本页） · 让两类工具一起用。其他支持工具调用的模型也能读网页 |
 | QQ 用 aiocqhttp，想把 B 站分享变成能直接播放的视频 | [B 站视频发送](https://github.com/happycola233/astrbot_plugin_bilibili_video_sender) · 处理链接和小程序卡片。需要 ffmpeg，无需对话模型 |
+| 在 QQ 里画几版插画，或发照片让机器人改图 | [聊天生图](https://github.com/happycola233/astrbot_plugin_chat_painter) · 按编号继续改图。需要 AstrBot 4.30.5+、SnowLuma 和图片服务。[搭配说明](#画图需要-gpt-联网吗) |
 
 **先看你用的模型接入。** GPT 自带的搜索只对 **OpenAI Responses** 接入、模型名含 `gpt` 的请求生效，供应商还要支持 `web_search`。仅有 Chat Completions 接口时，安装本插件也不会多出 GPT 原生搜索。
 
 **只想让模型读链接**，其他支持工具调用的模型也能用 `read_web_page`。看网页截图还需要图像能力。已经有满意的联网方案，又不需要网页工具，可以跳过这个插件。
 
 **想让 QQ 机器人自己判断何时接话**，可以搭配 [读空气](https://github.com/happycola233/astrbot_plugin_read_the_room)。它还能把搜索记录放回对应的聊天上下文。只需要查资料，单装 GPT 联网就够了。
+
+### 画图需要 GPT 联网吗
+
+只用 **Images** 画图或改图，单装 **[聊天生图](https://github.com/happycola233/astrbot_plugin_chat_painter)** 即可。对话模型通过 `paint_image` 选画面和参考图，图片接口可以单配地址和密钥。对话走 Chat Completions 或 Responses 都可以。需要先上网查资料再画时，才需要另配搜索能力。
+
+想用 **Responses 原生生图**，请装 **GPT 联网 v1.4.0+** 和 **聊天生图**，在聊天生图里切换接入方式。上游要支持 `image_generation`。GPT 联网负责在本轮请求里接入工具并取回成图，聊天生图负责授权、额度和作品记录。无需在提供商的自定义请求体里全局添加这个工具。
 
 ## 安装
 

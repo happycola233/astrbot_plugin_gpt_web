@@ -41,7 +41,7 @@ from .answer import (
     strip_citations,
     strip_records,
 )
-from .listener import Listener
+from .listener import Listener, NativeClient
 from .page import PageError, PageReader, excerpt
 
 # In a payload: this call comes from AstrBot's tool loop, so it is a reply.
@@ -69,9 +69,10 @@ class ToolsWithNative:
     native tool that names its own type goes through unchanged.
     """
 
-    def __init__(self, tools: Any, native: list[dict]) -> None:
+    def __init__(self, tools: Any, native: list[dict], turn=None) -> None:
         self._tools = tools
         self._native = native
+        self.turn = turn
 
     def openai_schema(self) -> list[dict]:
         """The tools in the format the provider expects."""
@@ -81,6 +82,10 @@ class ToolsWithNative:
 
 class GptWeb(Star):
     """Web search, page reading and clean replies for GPT."""
+
+    @property
+    def native_turns(self):
+        return bool(self._wrapped)
 
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -136,9 +141,16 @@ class GptWeb(Star):
         def make_stream(original: Any) -> Any:
             async def _query_stream(provider, payloads, tools, **kwargs):
                 request = plugin._dress(provider, payloads, tools)
-                async with aclosing(original(*request, **kwargs)) as answers:
-                    async for answer in answers:
-                        yield answer
+                turn = getattr(request[-1], "turn", None)
+                try:
+                    if turn:
+                        kwargs["request_max_retries"] = 1
+                    async with aclosing(original(*request, **kwargs)) as answers:
+                        async for answer in answers:
+                            yield answer
+                finally:
+                    if turn:
+                        turn.interrupted()
 
             return _query_stream
 
@@ -146,17 +158,36 @@ class GptWeb(Star):
             async def _query(provider, payloads, tools, **kwargs):
                 event = plugin._waiting(provider, payloads)
                 request = plugin._dress(provider, payloads, tools)
-                if event is None:
-                    return await original(*request, **kwargs)
-                stream = Provider._query_stream.__wrapped__
-                return await plugin._listen(event, stream, *request, **kwargs)
+                turn = getattr(request[-1], "turn", None)
+                try:
+                    if turn:
+                        kwargs["request_max_retries"] = 1
+                    if event is None:
+                        return await original(*request, **kwargs)
+                    stream = Provider._query_stream.__wrapped__
+                    return await plugin._listen(event, stream, *request, **kwargs)
+                finally:
+                    if turn:
+                        turn.interrupted()
 
             return _query
 
         def make_parse(original: Any) -> Any:
             async def _parse_response(provider, response, tools):
-                answer = await original(provider, response, tools)
+                from astrbot.core.exceptions import EmptyModelOutputError
+
+                turn = getattr(tools, "turn", None)
+                try:
+                    answer = await original(provider, response, tools)
+                except EmptyModelOutputError:
+                    if not turn or not turn.ids:
+                        raise
+                    answer = LLMResponse("assistant", id=getattr(response, "id", None))
+                    answer.raw_completion = response
+                    answer.usage = provider._extract_response_usage(response) or answer.usage
                 plugin._clean(answer, response)
+                if turn and turn.ids and not answer.tools_call_args:
+                    answer.completion_text = strip_citations(turn.final_text) or "[已交给生图插件处理]"
                 return answer
 
             return _parse_response
@@ -277,7 +308,15 @@ class GptWeb(Star):
                 **provider.provider_config,
                 "custom_extra_body": rest,
             }
-        return provider, payloads, ToolsWithNative(tools, native) if native else tools
+        turn = None
+        if replying and (event := _ANSWERING.get()) is not None:
+            extension = event.get_extra("gpt_web_native_turn")
+            if extension and (spec := extension.offer(provider)):
+                turn = extension
+                native.append(spec)
+                provider = copy.copy(provider)
+                provider.client = NativeClient(provider.client, turn)
+        return provider, payloads, ToolsWithNative(tools, native, turn) if native else tools
 
     def _clean(self, answer: LLMResponse, response: Any) -> None:
         """Leave only the answer in the text of a reply."""
